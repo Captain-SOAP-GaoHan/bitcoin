@@ -129,6 +129,9 @@ private:
     bool TestChunkTransactions(const std::vector<CTxMemPoolEntryRef>& txs) const;
 };
 
+/** Helper to check whether two block assembler options are similar */
+bool SimilarOptions(const BlockAssembler::Options& a, const BlockAssembler::Options& b);
+
 /**
  * Get the minimum time a miner should use in the next block. This always
  * accounts for the BIP94 timewarp rule, so does not necessarily reflect the
