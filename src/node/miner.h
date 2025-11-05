@@ -60,6 +60,7 @@ struct CBlockTemplate
     /* A vector of package fee rates, ordered by the sequence in which
      * packages are selected for inclusion in the block template.*/
     std::vector<FeePerVSize> m_package_feerates;
+    NodeClock::time_point m_creation_time;
 };
 
 /** Generate a new block, without valid proof-of-work */
