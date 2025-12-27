@@ -698,6 +698,10 @@ class WalletMigrationTest(BitcoinTestFramework):
         assert self.master_node.wallets_path.exists()
         # Check backup file exists. Because the wallet has no name, the backup is prefixed with 'default_wallet'
         assert (self.master_node.wallets_path / f"default_wallet_{mocked_time}.legacy.bak").exists()
+        # Verify the original unnamed wallet was restored
+        assert (self.master_node.wallets_path / "wallet.dat").exists()
+        # And verify it is still a BDB wallet
+        self.assert_is_bdb("")
 
         # Test cleanup: clear default wallet for next test
         os.remove(self.old_node.wallets_path / "wallet.dat")
