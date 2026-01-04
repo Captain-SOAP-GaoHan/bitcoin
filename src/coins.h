@@ -102,70 +102,26 @@ using CoinsCachePair = std::pair<const COutPoint, CCoinsCacheEntry>;
  * - unspent, FRESH, DIRTY (e.g. a new coin created in the cache)
  * - unspent, not FRESH, DIRTY (e.g. a coin changed in the cache during a reorg)
  * - unspent, not FRESH, not DIRTY (e.g. an unspent coin fetched from the parent cache)
- * - spent, FRESH, not DIRTY (e.g. a spent coin fetched from the parent cache)
  * - spent, not FRESH, DIRTY (e.g. a coin is spent and spentness needs to be flushed to the parent)
  */
 struct CCoinsCacheEntry
 {
 private:
     /**
-     * These are used to create a doubly linked list of flagged entries.
-     * They are set in SetDirty, SetFresh, and unset in SetClean.
-     * A flagged entry is any entry that is either DIRTY, FRESH, or both.
+     * These are used to create a doubly linked list of DIRTY entries.
+     * They are set in SetDirty and unset in SetClean.
      *
      * DIRTY entries are tracked so that only modified entries can be passed to
      * the parent cache for batch writing. This is a performance optimization
      * compared to giving all entries in the cache to the parent and having the
      * parent scan for only modified entries.
-     *
-     * FRESH-but-not-DIRTY coins can not occur in practice, since that would
-     * mean a spent coin exists in the parent CCoinsView and not in the child
-     * CCoinsViewCache. Nevertheless, if a spent coin is retrieved from the
-     * parent cache, the FRESH-but-not-DIRTY coin will be tracked by the linked
-     * list and deleted when Sync or Flush is called on the CCoinsViewCache.
      */
     CoinsCachePair* m_prev{nullptr};
     CoinsCachePair* m_next{nullptr};
-    uint8_t m_flags{0};
-
-    //! Adding a flag requires a reference to the sentinel of the flagged pair linked list.
-    static void AddFlags(uint8_t flags, CoinsCachePair& pair, CoinsCachePair& sentinel) noexcept
-    {
-        Assume(flags & (DIRTY | FRESH));
-        if (!pair.second.m_flags) {
-            Assume(!pair.second.m_prev && !pair.second.m_next);
-            pair.second.m_prev = sentinel.second.m_prev;
-            pair.second.m_next = &sentinel;
-            sentinel.second.m_prev = &pair;
-            pair.second.m_prev->second.m_next = &pair;
-        }
-        Assume(pair.second.m_prev && pair.second.m_next);
-        pair.second.m_flags |= flags;
-    }
+    bool m_fresh{false};
 
 public:
     Coin coin; // The actual cached data.
-
-    enum Flags {
-        /**
-         * DIRTY means the CCoinsCacheEntry is potentially different from the
-         * version in the parent cache. Failure to mark a coin as DIRTY when
-         * it is potentially different from the parent cache will cause a
-         * consensus failure, since the coin's state won't get written to the
-         * parent when the cache is flushed.
-         */
-        DIRTY = (1 << 0),
-        /**
-         * FRESH means the parent cache does not have this coin or that it is a
-         * spent coin in the parent cache. If a FRESH coin in the cache is
-         * later spent, it can be deleted entirely and doesn't ever need to be
-         * flushed to the parent. This is a performance optimization. Marking a
-         * coin as FRESH when it exists unspent in the parent cache will cause a
-         * consensus failure, since it might not be deleted from the parent
-         * when this cache is flushed.
-         */
-        FRESH = (1 << 1),
-    };
 
     CCoinsCacheEntry() noexcept = default;
     explicit CCoinsCacheEntry(Coin&& coin_) noexcept : coin(std::move(coin_)) {}
@@ -174,31 +130,79 @@ public:
         SetClean();
     }
 
-    static void SetDirty(CoinsCachePair& pair, CoinsCachePair& sentinel) noexcept { AddFlags(DIRTY, pair, sentinel); }
-    static void SetFresh(CoinsCachePair& pair, CoinsCachePair& sentinel) noexcept { AddFlags(FRESH, pair, sentinel); }
+    /**
+     * Mark an entry as dirty, and optionally fresh.
+     *
+     * Entries must be marked dirty if they differ from the parent view.
+     * This can include being newly created, being spent, or becoming unspent from a reorg.
+     * Failure to mark a coin as dirty when it is potentially different from the parent view will cause a consensus
+     * failure, since the coin's state won't get written to the parent when the cache is flushed.
+     *
+     * Entries should be marked fresh if they are newly created in the cache and do not yet exist in the parent view.
+     * Marking a coin as fresh when it exists unspent in the parent view will cause a consensus failure, since it
+     * might not be deleted from the parent when this cache is flushed.
+     *
+     * @param pair The coins cache entry to mark dirty.
+     * @param sentinel The sentinel of the linked list of dirty entries.
+     * @param fresh Whether to also mark the entry as fresh.
+     */
+    static void SetDirty(CoinsCachePair& pair, CoinsCachePair& sentinel, bool fresh = false) noexcept
+    {
+        if (!pair.second.m_next) {
+            Assume(!pair.second.m_prev && !pair.second.m_next);
+            pair.second.m_prev = sentinel.second.m_prev;
+            pair.second.m_next = &sentinel;
+            sentinel.second.m_prev = &pair;
+            pair.second.m_prev->second.m_next = &pair;
+        }
+        Assume(pair.second.m_prev && pair.second.m_next);
+        pair.second.m_fresh = fresh || pair.second.m_fresh;
+    }
 
+    /**
+     * Clear the dirty and fresh state from an entry.
+     *
+     * This must be done only after the entry's state is written up to the parent view.
+     * Failure to clean an entry after it is written to the parent will cause a consensus failure, since an entry still
+     * marked as fresh will be deleted in the cache when it is spent before that spentness is written to the parent.
+     */
     void SetClean() noexcept
     {
-        if (!m_flags) return;
+        if (!IsDirty()) return;
         m_next->second.m_prev = m_prev;
         m_prev->second.m_next = m_next;
-        m_flags = 0;
+        m_fresh = false;
         m_prev = m_next = nullptr;
     }
-    bool IsDirty() const noexcept { return m_flags & DIRTY; }
-    bool IsFresh() const noexcept { return m_flags & FRESH; }
 
-    //! Only call Next when this entry is DIRTY, FRESH, or both
+    /**
+     * Dirty entries differ from the corresponding entry in the parent coins view. When flushing or syncing these coins
+     * must be written to the parent.
+     *
+     * @return true if the entry is dirty
+     * @return false if the entry is clean
+     */
+    bool IsDirty() const noexcept { return m_next != nullptr; }
+
+    /**
+     * Fresh entries are dirty entries that do not yet exist in the parent coins view. This state is used solely as a
+     * performance improvement. A child coins view can simply delete a fresh coin when it is spent, since the parent
+     * would just be deleting a non-existent entry.
+     *
+     * @return true if the entry is fresh
+     * @return false if the entry is not fresh
+     */
+    bool IsFresh() const noexcept { return m_fresh; }
+
+    //! Only call Next when this entry is dirty
     CoinsCachePair* Next() const noexcept
     {
-        Assume(m_flags);
         return m_next;
     }
 
-    //! Only call Prev when this entry is DIRTY, FRESH, or both
+    //! Only call Prev when this entry is dirty
     CoinsCachePair* Prev() const noexcept
     {
-        Assume(m_flags);
         return m_prev;
     }
 
@@ -208,8 +212,6 @@ public:
         Assume(&pair.second == this);
         m_prev = &pair;
         m_next = &pair;
-        // Set sentinel to DIRTY so we can call Next on it
-        m_flags = DIRTY;
     }
 };
 
