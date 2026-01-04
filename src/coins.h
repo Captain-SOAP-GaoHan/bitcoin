@@ -439,10 +439,10 @@ public:
      * Push the modifications applied to this cache to its base and wipe local state.
      * Failure to call this method or Sync() before destruction will cause the changes
      * to be forgotten.
-     * If will_reuse_cache is false, the cache will retain the same memory footprint
+     * If reallocate_cache is false, the cache will retain the same memory footprint
      * after flushing and should be destroyed to deallocate.
      */
-    void Flush(bool will_reuse_cache = true);
+    void Flush(bool reallocate_cache = true);
 
     /**
      * Push the modifications applied to this cache to its base while retaining
@@ -451,6 +451,9 @@ public:
      * to be forgotten.
      */
     void Sync();
+
+    //! Wipe local state.
+    void Reset() noexcept;
 
     /**
      * Removes the UTXO with the given outpoint from the cache, if it is
